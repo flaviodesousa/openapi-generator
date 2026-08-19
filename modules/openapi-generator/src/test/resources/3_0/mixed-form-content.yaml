@@ -1,0 +1,67 @@
+openapi: 3.0.1
+info:
+  title: Mixed form content test
+  version: 1.0.0
+paths:
+  /payment:
+    post:
+      operationId: createPayment
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JsonPayment'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/MultipartPayment'
+        required: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonPaymentResponse'
+            multipart/form-data:
+              schema:
+                $ref: '#/components/schemas/MultipartPaymentResponse'
+  /form:
+    post:
+      operationId: submitForm
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PureForm'
+      responses:
+        "200":
+          description: OK
+components:
+  schemas:
+    JsonPayment:
+      type: object
+      properties:
+        name:
+          type: string
+    MultipartPayment:
+      type: object
+      properties:
+        file:
+          type: string
+          format: binary
+    JsonPaymentResponse:
+      type: object
+      properties:
+        id:
+          type: string
+    MultipartPaymentResponse:
+      type: object
+      properties:
+        file:
+          type: string
+          format: binary
+    PureForm:
+      type: object
+      properties:
+        field:
+          type: string
