@@ -202,10 +202,10 @@ public class InlineModelResolver {
             }
         }
 
-        flattenPaths();
-        flattenWebhooks();
         flattenComponents();
         flattenComponentResponses();
+        flattenPaths();
+        flattenWebhooks();
         deduplicateComponents();
     }
 
@@ -573,13 +573,18 @@ public class InlineModelResolver {
         }
     }
 
+    private void flattenContent(Content content, String name) {
+        flattenContent(content, name, false);
+    }
+
     /**
      * Flatten inline models in content
      *
-     * @param content target content
-     * @param name    backup name if no title is found
+     * @param content          target content
+     * @param name             backup name if no title is found
+     * @param strictNameReuse  if true, do not reuse an already-generated schema unless it has the same name
      */
-    private void flattenContent(Content content, String name) {
+    private void flattenContent(Content content, String name, boolean strictNameReuse) {
         if (content == null || content.isEmpty()) {
             return;
         }
@@ -599,7 +604,7 @@ public class InlineModelResolver {
             if (isModelNeeded(schema)) {
                 // If this schema should be split into its own model, do so
                 //Schema refSchema = this.makeSchema(schemaName, schema);
-                mediaType.setSchema(this.makeSchemaInComponents(schemaName, schema));
+                mediaType.setSchema(this.makeSchemaInComponents(schemaName, schema, strictNameReuse));
             }
         }
     }
@@ -699,7 +704,7 @@ public class InlineModelResolver {
         }
 
         for (Map.Entry<String, ApiResponse> entry : apiResponses.entrySet()) {
-            flattenContent(entry.getValue().getContent(), null);
+            flattenContent(entry.getValue().getContent(), entry.getKey(), true);
         }
     }
 
@@ -1115,9 +1120,13 @@ public class InlineModelResolver {
      * @return {@link Schema} $ref schema to new or existing schema
      */
     private Schema makeSchemaInComponents(String name, Schema schema) {
+        return makeSchemaInComponents(name, schema, false);
+    }
+
+    private Schema makeSchemaInComponents(String name, Schema schema, boolean strictNameReuse) {
         String existing = matchGenerated(schema);
         Schema refSchema;
-        if (existing != null) {
+        if (existing != null && (!strictNameReuse || existing.equals(name))) {
             refSchema = new Schema().$ref(existing);
         } else {
             if (resolveInlineEnums && schema.getEnum() != null && schema.getEnum().size() > 0) {
