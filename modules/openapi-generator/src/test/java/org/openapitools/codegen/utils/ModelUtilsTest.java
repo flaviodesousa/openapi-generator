@@ -144,6 +144,27 @@ public class ModelUtilsTest {
     }
 
     @Test
+    public void testSchemasUsedOnlyInFormParamWithMixedContent() {
+        final OpenAPI openAPI = TestUtils.parseFlattenSpec("src/test/resources/3_0/mixed-form-content.yaml");
+        List<String> unusedSchemas = ModelUtils.getSchemasUsedOnlyInFormParam(openAPI);
+
+        // Schemas used in a content block that contains both a form media type and a non-form
+        // media type are not considered "form-only" because the API may still import them.
+        Assert.assertFalse(unusedSchemas.contains("MultipartPayment"),
+                "schemas used in mixed request body content must not be marked as form-only");
+        Assert.assertFalse(unusedSchemas.contains("MultipartPaymentResponse"),
+                "schemas used in mixed response body content must not be marked as form-only");
+        Assert.assertFalse(unusedSchemas.contains("JsonPayment"),
+                "schemas used in JSON request body content must not be marked as form-only");
+        Assert.assertFalse(unusedSchemas.contains("JsonPaymentResponse"),
+                "schemas used in JSON response body content must not be marked as form-only");
+
+        // A schema used only in a pure application/x-www-form-urlencoded request is still form-only.
+        Assert.assertTrue(unusedSchemas.contains("PureForm"),
+                "schemas used only in a form-urlencoded request must be marked as form-only");
+    }
+
+    @Test
     public void testIsModelAllowsEmptyBaseModel() {
         final OpenAPI openAPI = TestUtils.parseFlattenSpec("src/test/resources/2_0/emptyBaseModel.yaml");
         Schema commandSchema = ModelUtils.getSchema(openAPI, "Command");

@@ -146,7 +146,7 @@ public class ModelUtils {
     public static List<String> getAllUsedSchemas(OpenAPI openAPI) {
         Map<String, List<String>> childrenMap = getChildrenMap(openAPI);
         List<String> allUsedSchemas = new ArrayList<String>();
-        visitOpenAPI(openAPI, (s, t) -> {
+        visitOpenAPI(openAPI, (s, t, mixed) -> {
             if (s.get$ref() != null) {
                 String ref = getSimpleRef(s.get$ref());
                 if (!allUsedSchemas.contains(ref)) {
@@ -189,7 +189,7 @@ public class ModelUtils {
             Map<String, Schema> schemas = getSchemas(openAPI);
             unusedSchemas.addAll(schemas.keySet());
 
-            visitOpenAPI(openAPI, (s, t) -> {
+            visitOpenAPI(openAPI, (s, t, mixed) -> {
                 if (s.get$ref() != null) {
                     String ref = getSimpleRef(s.get$ref());
                     unusedSchemas.remove(ref);
@@ -212,11 +212,10 @@ public class ModelUtils {
         List<String> schemasUsedInFormParam = new ArrayList<String>();
         List<String> schemasUsedInOtherCases = new ArrayList<String>();
 
-        visitOpenAPI(openAPI, (s, t) -> {
+        visitOpenAPI(openAPI, (s, t, mixed) -> {
             if (s != null && s.get$ref() != null) {
                 String ref = getSimpleRef(s.get$ref());
-                if ("application/x-www-form-urlencoded".equalsIgnoreCase(t) ||
-                        "multipart/form-data".equalsIgnoreCase(t)) {
+                if (!mixed && isFormMediaType(t)) {
                     schemasUsedInFormParam.add(ref);
                 } else {
                     schemasUsedInOtherCases.add(ref);
@@ -269,7 +268,7 @@ public class ModelUtils {
                                 for (Entry<String, Header> e : apiResponse.getHeaders().entrySet()) {
                                     Header header = getReferencedHeader(openAPI, e.getValue());
                                     if (header.getSchema() != null) {
-                                        visitSchema(openAPI, header.getSchema(), e.getKey(), visitedSchemas, visitor);
+                                        visitSchema(openAPI, header.getSchema(), e.getKey(), false, visitedSchemas, visitor);
                                     }
                                     visitContent(openAPI, header.getContent(), visitor, visitedSchemas);
                                 }
@@ -302,7 +301,7 @@ public class ModelUtils {
                 Parameter parameter = getReferencedParameter(openAPI, p);
                 if (parameter != null) {
                     if (parameter.getSchema() != null) {
-                        visitSchema(openAPI, parameter.getSchema(), null, visitedSchemas, visitor);
+                        visitSchema(openAPI, parameter.getSchema(), null, false, visitedSchemas, visitor);
                     }
                     visitContent(openAPI, parameter.getContent(), visitor, visitedSchemas);
                 } else {
@@ -313,13 +312,34 @@ public class ModelUtils {
     }
 
     private static void visitContent(OpenAPI openAPI, Content content, OpenAPISchemaVisitor visitor, List<String> visitedSchemas) {
-        if (content != null) {
-            for (Entry<String, MediaType> e : content.entrySet()) {
-                if (e.getValue().getSchema() != null) {
-                    visitSchema(openAPI, e.getValue().getSchema(), e.getKey(), visitedSchemas, visitor);
-                }
+        if (content == null || content.isEmpty()) {
+            return;
+        }
+
+        boolean hasForm = false;
+        boolean hasNonForm = false;
+        for (String contentType : content.keySet()) {
+            if (isFormMediaType(contentType)) {
+                hasForm = true;
+            } else {
+                hasNonForm = true;
             }
         }
+        boolean mixed = hasForm && hasNonForm;
+
+        for (Entry<String, MediaType> e : content.entrySet()) {
+            if (e.getValue().getSchema() != null) {
+                visitSchema(openAPI, e.getValue().getSchema(), e.getKey(), mixed, visitedSchemas, visitor);
+            }
+        }
+    }
+
+    private static boolean isFormMediaType(String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        String lower = contentType.toLowerCase(Locale.ROOT);
+        return lower.equals("application/x-www-form-urlencoded") || lower.startsWith("multipart/");
     }
 
     /**
@@ -328,25 +348,27 @@ public class ModelUtils {
      * To avoid infinite recursion, referenced schemas are visited only once. When a referenced schema is visited,
      * it is added to visitedSchemas.
      *
-     * @param openAPI        the OpenAPI document that contains schema objects.
-     * @param schema         the root schema object to be visited.
-     * @param mimeType       the mime type. TODO: does not seem to be used in a meaningful way.
-     * @param visitedSchemas the list of referenced schemas that have been visited.
-     * @param visitor        the visitor function which is invoked for every visited schema.
+     * @param openAPI            the OpenAPI document that contains schema objects.
+     * @param schema             the root schema object to be visited.
+     * @param mimeType           the mime type. TODO: does not seem to be used in a meaningful way.
+     * @param inMixedFormContent true if the schema is part of a {@link Content} block that contains both
+     *                           a form media type and a non-form media type.
+     * @param visitedSchemas     the list of referenced schemas that have been visited.
+     * @param visitor            the visitor function which is invoked for every visited schema.
      */
-    private static void visitSchema(OpenAPI openAPI, Schema schema, String mimeType, List<String> visitedSchemas, OpenAPISchemaVisitor visitor) {
+    private static void visitSchema(OpenAPI openAPI, Schema schema, String mimeType, boolean inMixedFormContent, List<String> visitedSchemas, OpenAPISchemaVisitor visitor) {
         if (schema == null) {
             return;
         }
 
-        visitor.visit(schema, mimeType);
+        visitor.visit(schema, mimeType, inMixedFormContent);
         if (schema.get$ref() != null) {
             String ref = getSimpleRef(schema.get$ref());
             if (!visitedSchemas.contains(ref)) {
                 visitedSchemas.add(ref);
                 Schema referencedSchema = getSchemas(openAPI).get(ref);
                 if (referencedSchema != null) {
-                    visitSchema(openAPI, referencedSchema, mimeType, visitedSchemas, visitor);
+                    visitSchema(openAPI, referencedSchema, mimeType, inMixedFormContent, visitedSchemas, visitor);
                 }
             }
         }
@@ -354,39 +376,39 @@ public class ModelUtils {
             List<Schema> oneOf = schema.getOneOf();
             if (oneOf != null) {
                 for (Schema s : oneOf) {
-                    visitSchema(openAPI, s, mimeType, visitedSchemas, visitor);
+                    visitSchema(openAPI, s, mimeType, inMixedFormContent, visitedSchemas, visitor);
                 }
             }
             List<Schema> allOf = schema.getAllOf();
             if (allOf != null) {
                 for (Schema s : allOf) {
-                    visitSchema(openAPI, s, mimeType, visitedSchemas, visitor);
+                    visitSchema(openAPI, s, mimeType, inMixedFormContent, visitedSchemas, visitor);
                 }
             }
             List<Schema> anyOf = schema.getAnyOf();
             if (anyOf != null) {
                 for (Schema s : anyOf) {
-                    visitSchema(openAPI, s, mimeType, visitedSchemas, visitor);
+                    visitSchema(openAPI, s, mimeType, inMixedFormContent, visitedSchemas, visitor);
                 }
             }
         } else if (ModelUtils.isArraySchema(schema)) {
             Schema itemsSchema = ModelUtils.getSchemaItems(schema);
             if (itemsSchema != null) {
-                visitSchema(openAPI, itemsSchema, mimeType, visitedSchemas, visitor);
+                visitSchema(openAPI, itemsSchema, mimeType, inMixedFormContent, visitedSchemas, visitor);
             }
         } else if (isMapSchema(schema)) {
             Object additionalProperties = schema.getAdditionalProperties();
             if (additionalProperties instanceof Schema) {
-                visitSchema(openAPI, (Schema) additionalProperties, mimeType, visitedSchemas, visitor);
+                visitSchema(openAPI, (Schema) additionalProperties, mimeType, inMixedFormContent, visitedSchemas, visitor);
             }
         }
         if (schema.getNot() != null) {
-            visitSchema(openAPI, schema.getNot(), mimeType, visitedSchemas, visitor);
+            visitSchema(openAPI, schema.getNot(), mimeType, inMixedFormContent, visitedSchemas, visitor);
         }
         Map<String, Schema> properties = schema.getProperties();
         if (properties != null) {
             for (Schema property : properties.values()) {
-                visitSchema(openAPI, property, null, visitedSchemas, visitor);
+                visitSchema(openAPI, property, null, inMixedFormContent, visitedSchemas, visitor);
             }
         }
     }
@@ -1291,7 +1313,7 @@ public class ModelUtils {
         getSchemas(openAPI).forEach((key, schema) -> {
             // Invoke visitSchema to recursively visit all schema objects, included inlined and composed schemas.
             // Use the OpenAPISchemaVisitor visitor function
-            visitSchema(openAPI, schema, null, refSchemas, (s, mimetype) -> {
+            visitSchema(openAPI, schema, null, false, refSchemas, (s, mimetype, mixed) -> {
                 allSchemas.add(s);
             });
         });
@@ -1312,7 +1334,7 @@ public class ModelUtils {
         Set<Schema> seen = Collections.newSetFromMap(new IdentityHashMap<>());
 
         // Visit schemas reachable from paths (inline + $ref targets)
-        visitOpenAPI(openAPI, (s, mimeType) -> {
+        visitOpenAPI(openAPI, (s, mimeType, mixed) -> {
             if (seen.add(s)) {
                 allSchemas.add(s);
             }
@@ -1321,7 +1343,7 @@ public class ModelUtils {
         // Also visit components/schemas entries not reachable from any path
         List<String> refSchemas = new ArrayList<String>();
         getSchemas(openAPI).forEach((key, schema) -> {
-            visitSchema(openAPI, schema, null, refSchemas, (s, mimeType) -> {
+            visitSchema(openAPI, schema, null, false, refSchemas, (s, mimeType, mixed) -> {
                 if (seen.add(s)) {
                     allSchemas.add(s);
                 }
@@ -2863,7 +2885,7 @@ public class ModelUtils {
     @FunctionalInterface
     private interface OpenAPISchemaVisitor {
 
-        void visit(Schema schema, String mimeType);
+        void visit(Schema schema, String mimeType, boolean inMixedFormContent);
     }
 
     private static final class SchemaValidations {
