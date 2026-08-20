@@ -534,7 +534,7 @@ public class InlineModelResolverTest {
         OpenAPI openAPI = TestUtils.parseSpec("src/test/resources/3_0/inline_model_resolver.yaml");
         new InlineModelResolver().flatten(openAPI);
         ApiResponse apiResponse = openAPI.getComponents().getResponses().get("JustAnotherResponse");
-        assertEquals(apiResponse.getContent().get("application/json").getSchema().get$ref(), "#/components/schemas/inline_object");
+        assertEquals(apiResponse.getContent().get("application/json").getSchema().get$ref(), "#/components/schemas/JustAnotherResponse");
     }
 
     @Test
@@ -1665,5 +1665,66 @@ public class InlineModelResolverTest {
         assertRewritten("response headers", response.getHeaders().get("X-Response").getSchema());
         assertRewritten("encoding headers", response.getContent().get("application/json")
                 .getEncoding().get("ok").getHeaders().get("X-Encoding").getSchema());
+    }
+
+    @Test
+    public void resolveInlineModelUsesComponentResponseKeyForNamedResponses() {
+        // When an operation response is a $ref to a components/responses entry, the schema for its
+        // inline body should be named after the component response key, not after the operationId.
+        // This preserves the intended type names (e.g. Ok_200_AISSAVINGSACCOUNTLIST) for specs that
+        // define shared responses in components/responses, instead of collapsing them into the
+        // generic getSavingsAccountList_200_response / getSavingsAccountList_200_response names.
+        OpenAPI openapi = new OpenAPI();
+        openapi.setComponents(new Components());
+        openapi.setPaths(new Paths());
+
+        Schema savingsResponse = new ObjectSchema()
+                .addProperty("accounts", new ArraySchema().items(new StringSchema()));
+        Schema securitiesResponse = new ObjectSchema()
+                .addProperty("accounts", new ArraySchema().items(new StringSchema()));
+
+        openapi.getComponents().addResponses("Ok_200_AISSAVINGSACCOUNTLIST",
+                new ApiResponse().description("OK")
+                        .content(new Content().addMediaType("application/json",
+                                new MediaType().schema(savingsResponse))));
+        openapi.getComponents().addResponses("Ok_200_AISSECURITIESACCOUNTLIST",
+                new ApiResponse().description("OK")
+                        .content(new Content().addMediaType("application/json",
+                                new MediaType().schema(securitiesResponse))));
+
+        openapi.getPaths()
+                .addPathItem("/savings-accounts", new PathItem().get(new Operation()
+                        .operationId("getSavingsAccountList")
+                        .responses(new ApiResponses().addApiResponse("200", new ApiResponse()
+                                .$ref("#/components/responses/Ok_200_AISSAVINGSACCOUNTLIST")))))
+                .addPathItem("/securities-accounts", new PathItem().get(new Operation()
+                        .operationId("getSecuritiesAccountList")
+                        .responses(new ApiResponses().addApiResponse("200", new ApiResponse()
+                                .$ref("#/components/responses/Ok_200_AISSECURITIESACCOUNTLIST")))));
+
+        new InlineModelResolver().flatten(openapi);
+
+        Map<String, Schema> schemas = openapi.getComponents().getSchemas();
+        assertNotNull("Ok_200_AISSAVINGSACCOUNTLIST schema must exist",
+                schemas.get("Ok_200_AISSAVINGSACCOUNTLIST"));
+        assertNotNull("Ok_200_AISSECURITIESACCOUNTLIST schema must exist",
+                schemas.get("Ok_200_AISSECURITIESACCOUNTLIST"));
+
+        // The two response models are untitled but have different names, so they must not be merged.
+        assertNotSame("the two response models must not be the same object",
+                schemas.get("Ok_200_AISSAVINGSACCOUNTLIST"), schemas.get("Ok_200_AISSECURITIESACCOUNTLIST"));
+
+        // Path responses should remain $refs to components/responses; the InlineModelResolver does
+        // not resolve them (that is the generator's job), but it must not overwrite them with an
+        // operationId-derived name.
+        ApiResponse savingsPath = openapi.getPaths().get("/savings-accounts").getGet()
+                .getResponses().get("200");
+        ApiResponse securitiesPath = openapi.getPaths().get("/securities-accounts").getGet()
+                .getResponses().get("200");
+
+        assertEquals("savings path response must still $ref its component response",
+                "#/components/responses/Ok_200_AISSAVINGSACCOUNTLIST", savingsPath.get$ref());
+        assertEquals("securities path response must still $ref its component response",
+                "#/components/responses/Ok_200_AISSECURITIESACCOUNTLIST", securitiesPath.get$ref());
     }
 }
